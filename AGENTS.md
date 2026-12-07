@@ -50,3 +50,13 @@ When the user asks you to set up, install or run jobahn, follow these steps in o
 
 - SQL error "Direct deletion from storage tables is not allowed": their copy of `0006` is outdated. `git pull`, then run only `0006` and `0007` (the earlier files already succeeded and are not safe to re-run).
 - Don't edit migration files or app code to work around a setup problem. Setup issues are almost always a missing step above.
+
+## Using a different AI provider (OpenAI, ChatGPT/Codex, others)
+
+jobahn only ships with Claude. If the user wants another provider, adapting it is allowed (this is the one exception to "don't edit app code" above), but keep the change small:
+
+1. **Edit only `src/lib/ai/askClaude.ts`.** Every AI feature (about 30) calls `askClaude()`, so add a new `AI_PROVIDER` value there, e.g. `openai`, next to `callLocalCli()` and `callApi()`. Do not touch the feature files, prompts or `parseAiJson.ts`.
+2. **Return the same shape:** `text` (the model's full text reply), `inputTokens`, `outputTokens`, and `estimatedCostUsd` (`null` if unknown). Send `systemPrompt` as the system/developer message and `userPrompt` as the user message. Respect `maxTokens`, and map `effort` to the provider's reasoning setting if it has one.
+3. **Add the new variables** (e.g. `OPENAI_API_KEY`, the model name) to `.env.local.example` with a comment, and set `AI_PROVIDER` in `.env.local`.
+4. **Test** by running "跟 AI 聊" (chat) on a resume and "重新產生履歷" (regenerate resume). Both expect JSON back; if they fail with a JSON error, fix the provider call (e.g. raise the output limit), not the prompts.
+5. **Tell the user** the prompts were tuned on Claude, so writing quality and how strictly the model avoids inventing facts may differ.

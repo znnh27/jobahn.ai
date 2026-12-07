@@ -38,6 +38,7 @@ jobahn runs on your own computer with your own accounts. Nothing is sent to the 
 | An AI provider | Yes, one of: | |
 | ↳ [Claude Code](https://claude.com/claude-code) CLI, logged in | | `AI_PROVIDER=local-cli`. Uses your Claude subscription, no API key. Only works when running locally. Check that your plan's terms allow this kind of automated use. |
 | ↳ An [Anthropic API key](https://console.anthropic.com) | | `AI_PROVIDER=api`. Pay per use. Needed if you deploy to a server. |
+| ↳ Other providers (OpenAI, ChatGPT/Codex…) | | Not built in. Ask your AI coding tool to follow "Using a different AI provider" in [`AGENTS.md`](AGENTS.md); it only needs to change one file. |
 | A [Firecrawl](https://firecrawl.dev) API key | Optional | Enables "research the company before writing the cover letter" (about 4 credits per letter). Without it, the option is hidden. |
 
 ### Steps
@@ -72,6 +73,7 @@ jobahn runs on your own computer with your own accounts. Nothing is sent to the 
    | `SUPABASE_SERVICE_ROLE_KEY` | Same page, **Secret key** (`sb_secret_...`), or the legacy `service_role` key. Server-only, never expose it to the browser. |
    | `AI_PROVIDER` | `local-cli` or `api` |
    | `ANTHROPIC_API_KEY` | Only for `AI_PROVIDER=api` |
+   | `AI_MODEL` | Optional. Defaults to `claude-opus-5-5`; set e.g. `claude-sonnet-5-5` for faster replies. |
    | `FIRECRAWL_API_KEY` | Optional |
    | `DEV_ALLOWED_ORIGINS` | Optional. Your computer's LAN IP, if you want to open the dev server from your phone. |
 
@@ -148,6 +150,7 @@ jobahn 跑在你自己的電腦上，用你自己的帳號，資料不會經過�
 | AI（二選一） | 必要 | |
 | ↳ 已登入的 [Claude Code](https://claude.com/claude-code) CLI | | `AI_PROVIDER=local-cli`，用你的 Claude 訂閱額度，不需要 API key，只能在本機執行。請自行確認你的方案條款允許這種自動化用法。 |
 | ↳ [Anthropic API key](https://console.anthropic.com) | | `AI_PROVIDER=api`，用多少付多少，部署到伺服器時需要。 |
+| ↳ 其他 AI（OpenAI、ChatGPT／Codex 等） | | 沒有內建。請你的 AI 寫程式工具照 [`AGENTS.md`](AGENTS.md) 的「Using a different AI provider」修改，只需要改一個檔案。 |
 | [Firecrawl](https://firecrawl.dev) API key | 選填 | 開啟「寫求職信前先研究公司」（每封信大約 4 credits）。沒設的話這個選項不會出現。 |
 
 **步驟**
