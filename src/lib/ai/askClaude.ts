@@ -14,11 +14,17 @@ import { loadMemory, memoryBlock } from "./userMemory";
 // AI_PROVIDER=api      ：正式環境用，直接打 Messages API。優先用呼叫者自己在 /settings 綁定的
 //                        Key（如果有給 supabase client 且有綁），否則退回共用的 ANTHROPIC_API_KEY。
 
-const MODEL = "claude-sonnet-5";
+// 2026-12-08 從 claude-sonnet-5 換成 Opus 5.5（Z 覺得 AI 太笨）。可以用 AI_MODEL 環境變數換成別的模型，
+// 例如想要快一點、便宜一點就設 AI_MODEL=claude-sonnet-5-5。
+const MODEL = process.env.AI_MODEL || "claude-opus-5-5";
 const DEFAULT_MAX_TOKENS = 8000;
-// Sonnet 5 標準價，用於 api 模式估算成本寫進 ai_usage_log（local-cli 模式直接讀 CLI 回報的 total_cost_usd）
-const SONNET5_INPUT_PRICE_PER_MTOK = 3;
-const SONNET5_OUTPUT_PRICE_PER_MTOK = 15;
+// Opus 5.5 會先思考再回答，思考用的 token 也算在 max_tokens 裡。各功能給的 maxTokens 是「回答」的長度上限，
+// api 模式另外多留這麼多給思考，不然短的功能（maxTokens 500）可能想到一半就被截斷。
+const THINKING_HEADROOM_TOKENS = 16000;
+// Opus 5.5 標準價，用於 api 模式估算成本寫進 ai_usage_log（local-cli 模式直接讀 CLI 回報的 total_cost_usd）。
+// 用 AI_MODEL 換成別的模型時，這個估算會不準。
+const INPUT_PRICE_PER_MTOK = 4;
+const OUTPUT_PRICE_PER_MTOK = 20;
 
 export interface AskClaudeParams {
   userId: string;
@@ -27,18 +33,13 @@ export interface AskClaudeParams {
   systemPrompt: string;
   userPrompt: string;
   maxTokens?: number;
-  /**
-   * 只有 api 模式支援（SDK 直接透傳給 Messages API）。像評分/比對這種需要每次判斷盡量一致的
-   * 任務建議設 0，降低同一份內容重複評分卻跑出不同結果的機率。local-cli 模式（headless CLI）
-   * 沒有對應參數可以控制，這個欄位在該模式下會被忽略。
-   */
-  temperature?: number;
+  // 以前有 temperature（評分類功能設 0 求穩定），2026-12-08 拿掉：新模型的 API 收到 temperature 會直接回錯誤。
   /** 使用者自己的已登入 Supabase client，api 模式會用它查詢使用者是否綁定了自己的 Key */
   supabase?: SupabaseClient;
   /**
-   * 只有 local-cli 模式用：CLI 的思考強度。沒指定就用 medium。
+   * 思考強度，兩種模式都用。沒指定就用 medium。
    * 一定要明確指定，不然 CLI 會沿用使用者自己 Claude Code 的設定（例如 high），
-   * 生成一份履歷會多想好幾倍的時間（實測 high 106 秒、medium 41 秒，結果幾乎一樣；low 會出現時態錯誤）。
+   * 生成一份履歷會多想好幾倍的時間（Sonnet 5 實測 high 106 秒、medium 41 秒，結果幾乎一樣；low 會出現時態錯誤）。
    */
   effort?: "low" | "medium" | "high";
 }
@@ -197,18 +198,31 @@ async function callApi(params: AskClaudeParams): Promise<AskClaudeResult> {
 
   const client = new Anthropic({ apiKey });
 
-  const response = await client.messages.create({
-    model: MODEL,
-    max_tokens: maxTokens,
-    system: params.systemPrompt,
-    messages: [{ role: "user", content: params.userPrompt }],
-    ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
-  });
+  // 用串流再等完整結果：加上思考的空間後 max_tokens 變大，不用串流的話 SDK 會因為可能超過 10 分鐘而拒絕送出。
+  // fallbacks: "default"：Opus 5.5 偶爾會誤判內容而拒答（refusal），這時 API 會自動換一個模型重跑同一個請求。
+  const response = await client.beta.messages
+    .stream({
+      model: MODEL,
+      max_tokens: maxTokens + THINKING_HEADROOM_TOKENS,
+      system: params.systemPrompt,
+      messages: [{ role: "user", content: params.userPrompt }],
+      output_config: { effort: params.effort ?? "medium" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    })
+    .finalMessage();
 
-  const textBlock = response.content.find((b) => b.type === "text");
+  if (response.stop_reason === "refusal") {
+    throw new Error("AI 拒絕回答這次的內容，請調整後再試一次");
+  }
+
+  const text = response.content
+    .filter((b) => b.type === "text")
+    .map((b) => (b.type === "text" ? b.text : ""))
+    .join("");
 
   return {
-    text: textBlock?.type === "text" ? textBlock.text : "",
+    text,
     provider: "api",
     inputTokens: response.usage.input_tokens,
     outputTokens: response.usage.output_tokens,
@@ -218,8 +232,8 @@ async function callApi(params: AskClaudeParams): Promise<AskClaudeResult> {
 
 function estimateCostUsd(inputTokens: number, outputTokens: number): number {
   return (
-    (inputTokens / 1_000_000) * SONNET5_INPUT_PRICE_PER_MTOK +
-    (outputTokens / 1_000_000) * SONNET5_OUTPUT_PRICE_PER_MTOK
+    (inputTokens / 1_000_000) * INPUT_PRICE_PER_MTOK +
+    (outputTokens / 1_000_000) * OUTPUT_PRICE_PER_MTOK
   );
 }
 

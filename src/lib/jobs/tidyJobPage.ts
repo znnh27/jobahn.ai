@@ -45,7 +45,6 @@ export async function tidyJobPage(
       systemPrompt: EXTRACT_SYSTEM_PROMPT,
       userPrompt: `===== 頁面內容 =====\n${pageText.slice(0, PAGE_CHAR_LIMIT)}`,
       maxTokens: 4000,
-      temperature: 0,
       supabase: ctx.supabase,
     });
     parsed = parseAiJson(response.text, "tidyJobPage");

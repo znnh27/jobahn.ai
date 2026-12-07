@@ -706,7 +706,6 @@ ${mutedNames.length > 0 ? `\n使用者已經關掉這幾類提醒，這幾類的
     systemPrompt,
     userPrompt,
     maxTokens: 12000,
-    temperature: 0,
     supabase,
   });
 

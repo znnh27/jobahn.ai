@@ -70,7 +70,6 @@ ${mutedNames.length > 0 ? `\n使用者已經關掉這幾類提醒，這幾類的
         .filter(Boolean)
         .join("\n\n"),
       maxTokens: 3000,
-      temperature: 0,
       supabase,
     });
     const cleaned = response.text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");

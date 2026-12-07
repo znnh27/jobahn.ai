@@ -1051,7 +1051,6 @@ export async function suggestTrimAction(
       systemPrompt: TRIM_SYSTEM_PROMPT,
       userPrompt,
       maxTokens: 3000,
-      temperature: 0,
       supabase,
     });
     const parsed = parseAiJson(response.text, "applications/actions") as { suggestions: Omit<TrimSuggestion, "original">[] };

@@ -233,7 +233,6 @@ ${JSON.stringify(targetSummary, null, 2)}`;
     systemPrompt: DELETE_SYNC_SYSTEM_PROMPT,
     userPrompt,
     maxTokens: 500,
-    temperature: 0,
     supabase,
   });
 

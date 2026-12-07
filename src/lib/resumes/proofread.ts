@@ -265,7 +265,6 @@ async function runProofread(params: {
         .filter(Boolean)
         .join("\n\n"),
       maxTokens: 6000,
-      temperature: 0,
       effort: "medium",
       supabase,
     });

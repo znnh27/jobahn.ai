@@ -69,7 +69,6 @@ async function extractKeywords(supabase: SupabaseClient, userId: string, jd: str
     systemPrompt: SYSTEM_PROMPT,
     userPrompt: `===== JD =====\n${jd}`,
     maxTokens: 1000,
-    temperature: 0,
     supabase,
   });
   let parsed: { keywords?: unknown };

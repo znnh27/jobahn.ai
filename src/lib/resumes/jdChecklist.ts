@@ -138,7 +138,6 @@ async function extractJdItems(
     systemPrompt: EXTRACT_SYSTEM_PROMPT,
     userPrompt: `item 用${jdLang === "zh" ? "繁體中文" : "英文"}寫。\n\n===== JD =====\n${jd}`,
     maxTokens: 3000,
-    temperature: 0,
     supabase,
   });
 
@@ -198,7 +197,6 @@ export async function classifyJdItems<T extends { item: string; kind?: JdItemKin
       systemPrompt: CLASSIFY_SYSTEM_PROMPT,
       userPrompt: JSON.stringify(pending.map((item) => ({ item })), null, 2),
       maxTokens: 2000,
-      temperature: 0,
       supabase: params.supabase,
     });
     try {

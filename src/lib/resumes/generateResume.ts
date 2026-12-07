@@ -540,7 +540,6 @@ async function scoreResumeAgainstJd(params: {
       systemPrompt: SCORE_SYSTEM_PROMPT,
       userPrompt,
       maxTokens: 6000,
-      temperature: 0,
       supabase: params.supabase,
     });
 

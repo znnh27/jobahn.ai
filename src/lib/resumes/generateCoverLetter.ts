@@ -416,7 +416,6 @@ async function judgeLetterChecklist(params: {
         letter,
       ].join("\n\n"),
       maxTokens: 2000,
-      temperature: 0,
       supabase,
     });
     const parsed = parseAiJson(response.text, "generateCoverLetter") as { results: { item: string; covered: boolean; evidence?: string; reason?: string }[] };
