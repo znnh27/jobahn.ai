@@ -67,7 +67,8 @@ import { JdChecklist } from "./JdChecklist";
 import { StatusMessage } from "@/app/StatusMessage";
 import { InfoTip } from "@/app/InfoTip";
 import { ResumeChatPanel } from "./ResumeChatPanel";
-import { splitList } from "@/lib/resumes/background";
+import { normalize, splitList } from "@/lib/resumes/background";
+import { updateBackgroundAction } from "@/app/experience/actions";
 import { mergeResumeEdits } from "@/lib/resumes/mergeResume";
 import {
   CoverLetterOptionsFields,
@@ -1243,12 +1244,18 @@ export function Canvas({
           liveEdit={liveEdit}
           onEditContact={() => setContactDialog("edit")}
           onChangeSummary={(text) => updateResume(activeLang, (r) => ({ ...r, summary: text }))}
-          onChangeSkills={(text) =>
-            updateResume(activeLang, (r) => ({
-              ...r,
-              skills: splitList(text),
-            }))
-          }
+          onChangeSkills={(text) => {
+            // 手動新加的技能也加進經歷資料庫（2026-12-13 Z）：以後重新產生、開新職缺都用得到，
+            // 跟 AI 聊也才不會把它當成資料庫沒有的技能刪掉。只在打完（失焦）時加，打字途中的半個字不加；
+            // 只加不刪，履歷上刪掉的技能資料庫照樣留著。
+            const skills = splitList(text);
+            if (!liveEdit.current && draft?.[activeLang]) {
+              const before = new Set((draft[activeLang].skills ?? []).map(normalize));
+              const added = skills.filter((s) => s.trim() && !before.has(normalize(s)));
+              if (added.length > 0) void updateBackgroundAction(activeLang, { kind: "addSkills", skills: added });
+            }
+            updateResume(activeLang, (r) => ({ ...r, skills }));
+          }}
           onChangeLanguages={(text) => updateResume(activeLang, (r) => ({ ...r, languages: splitList(text) }))}
           onChangeEntryField={(section, index, field, value) =>
             updateResume(activeLang, (r) => {
@@ -1468,7 +1475,7 @@ export function Canvas({
       {coverLangDialog && (
         <ConfirmDialog
           title="生成求職信"
-          message="選擇語言（可複選），需要的話設定字數上限。按「開始生成」後會跳到求職信頁。"
+          message="選擇語言（可複選），需要的話設定字數。按「開始生成」後會跳到求職信頁。"
           confirmLabel="開始生成"
           tone="primary"
           confirmDisabled={choiceInvalid(coverChoice)}

@@ -1,9 +1,9 @@
 "use client";
 
-import { LETTER_LENGTH_UNIT, WORD_LIMIT_MAX, isValidWordLimit, wordLimitMin } from "@/lib/text/letterLength";
+import { LENGTH_TOLERANCE, LETTER_LENGTH_UNIT, WORD_LIMIT_MAX, isValidWordLimit, wordLimitMin } from "@/lib/text/letterLength";
 import { InfoTip } from "@/app/InfoTip";
 
-// 生成求職信前要選的東西：語言、各語言的字數上限（選填）、要不要先上網研究這間公司。
+// 生成求職信前要選的東西：語言、各語言的字數（選填，填 N 會寫在 N−100 到 N 字之間）、要不要先上網研究這間公司。
 // 履歷頁的「寫求職信」視窗跟求職信頁的空白狀態共用這一組欄位。
 
 export interface CoverLetterChoice {
@@ -81,9 +81,12 @@ export function CoverLetterOptionsFields({
       {value.languages.map((lang) => (
         <label key={lang} className="cover-options-limit">
           <span>
-            {LANG_LABEL[lang]}字數上限
+            {LANG_LABEL[lang]}字數
             <InfoTip label="字數怎麼算">
               <ul>
+                <li>
+                  會寫在填的字數減 {LENGTH_TOLERANCE} 到填的字數之間，例如填 1000，會寫 {1000 - LENGTH_TOLERANCE}～1000 字，不會超過
+                </li>
                 <li>跟求職網站一樣，空格、標點、換行都算</li>
                 <li>署名下面的聯絡方式那一行不算</li>
               </ul>
@@ -100,7 +103,7 @@ export function CoverLetterOptionsFields({
             value={value.wordLimits[lang] ?? ""}
             onChange={(e) => onChange({ ...value, wordLimits: { ...value.wordLimits, [lang]: e.target.value } })}
           />
-          <span className="text-muted">{LETTER_LENGTH_UNIT}以內（選填）</span>
+          <span className="text-muted">{LETTER_LENGTH_UNIT}（選填）</span>
           {limitError(lang, value.wordLimits[lang]) && (
             <span className="text-error cover-options-limit-error">{limitError(lang, value.wordLimits[lang])}</span>
           )}

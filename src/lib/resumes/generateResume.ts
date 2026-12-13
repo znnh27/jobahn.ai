@@ -15,7 +15,7 @@ import { classifyJdItems, resolveJdItems, type JdBaseItem, type JdItemKind } fro
 import { resolveJdKeywords } from "./jdKeywords";
 import { readContact, type ResumeContact } from "./contact";
 import { readCustomSectionLabels, type CustomSectionLabels } from "./sectionLabels";
-import { normalize, readBackground, type LanguageBackground } from "./background";
+import { normalize, readBackground, unionStrings, type LanguageBackground } from "./background";
 import { ensureBackgroundLanguage } from "./translateBackground";
 import { pinEntryFacts } from "./pinEntryFacts";
 import { resolveMetrics } from "./typography";
@@ -1588,9 +1588,14 @@ export async function reviseResumeWithChat(params: {
   }
   if (!revised) throw new Error("AI 沒有回傳改好的履歷，請換個說法再試一次");
   await rememberNotes(supabase, userId, (parsed.remember ?? []).map((t) => toTraditional(t)));
-  const next = sortWorkByRecency(pinBackground(revised, background));
-  // 學歷 AI 本來就不能改；使用者在畫布上手動改過的話，沿用這份履歷目前的，不要被經歷資料庫的版本蓋回去。
+  // 技能只能用經歷資料庫有的，加上這份履歷上原本就有的：使用者在畫布上手動加的技能資料庫可能沒有，
+  // 以前只對照資料庫，跟 AI 聊一次就被當成 AI 編的刪掉（2026-12-13 Z 回報「新增的技能都存不了」）。
+  const next = sortWorkByRecency(
+    pinBackground(revised, { ...background, skills: unionStrings(background.skills, resume.skills ?? []) }),
+  );
+  // 學歷、語言能力 AI 本來就不能改；使用者在畫布上手動改過的話，沿用這份履歷目前的，不要被經歷資料庫的版本蓋回去。
   next.education = resume.education;
+  next.languages = resume.languages;
   if (language === "zh") polishChinese(next);
   next.layout = resume.layout;
 

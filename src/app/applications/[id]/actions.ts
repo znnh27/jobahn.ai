@@ -570,7 +570,7 @@ type CoverLetterGenerateResult = {
     cover_letter_draft: Record<string, string>;
     researchSources: string[] | null;
     companyMismatch: string | null;
-    overLimit: Record<string, { length: number; limit: number }>;
+    offTarget: Record<string, { length: number; min: number; max: number }>;
     wordLimits: Record<string, number>;
   };
 };
@@ -616,7 +616,7 @@ export async function generateCoverLetterAction(
         cover_letter_draft: data?.cover_letter_draft ?? {},
         researchSources: info.researchSources,
         companyMismatch: info.companyMismatch,
-        overLimit: info.overLimit,
+        offTarget: info.offTarget,
         wordLimits: info.wordLimits,
       },
     };

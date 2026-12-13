@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { parseAiJson } from "@/lib/ai/parseAiJson";
 import { readLayoutSettings, type ResumeLayoutSettings } from "@/lib/resumes/typography";
-import { readBackground, splitList, type EducationItem } from "@/lib/resumes/background";
+import { readBackground, splitList, unionStrings, type EducationItem } from "@/lib/resumes/background";
 import { ensureBackgroundLanguage } from "@/lib/resumes/translateBackground";
 import { saveBackgroundAnswers, type BackgroundAnswers } from "@/lib/resumes/backgroundInterview";
 import { extractResumeText } from "@/lib/resumes/extractText";
@@ -997,6 +997,8 @@ export type BackgroundEdit =
   | { kind: "addEducation"; school: string }
   | { kind: "removeEducation"; index: number }
   | { kind: "skills"; text: string }
+  /** 履歷畫布上手動新加的技能：只會加進來，不會刪掉資料庫原本有的。 */
+  | { kind: "addSkills"; skills: string[] }
   | { kind: "languages"; text: string };
 
 /**
@@ -1048,6 +1050,9 @@ export async function updateBackgroundAction(
       break;
     case "skills":
       b.skills = splitList(edit.text);
+      break;
+    case "addSkills":
+      b.skills = unionStrings(b.skills, edit.skills.map((s) => s.trim()).filter(Boolean));
       break;
     case "languages":
       b.languages = splitList(edit.text);

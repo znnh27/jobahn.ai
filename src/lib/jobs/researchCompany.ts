@@ -11,9 +11,18 @@ const RESULT_LIMIT = 2;
 const PAGE_CHAR_LIMIT = 3000;
 const TIMEOUT_MS = 30000;
 
+interface SearchResult {
+  url?: string;
+  title?: string;
+  description?: string;
+  markdown?: string;
+}
+
+// v2 的結果放在 data.web（v1 是直接放在 data）。2026-12 Firecrawl 停用 v1（回 410），以前這裡一直安靜失敗，
+// 每次都顯示「查不到這間公司的具體資料」。
 interface FirecrawlSearchResponse {
   success: boolean;
-  data?: { url?: string; title?: string; description?: string; markdown?: string }[];
+  data?: { web?: SearchResult[] };
   error?: string;
 }
 
@@ -76,7 +85,7 @@ export async function researchCompany(companyName: string, jobDescription: strin
     : `${company} company culture values careers`;
 
   try {
-    const response = await fetch("https://api.firecrawl.dev/v1/search", {
+    const response = await fetch("https://api.firecrawl.dev/v2/search", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -87,9 +96,13 @@ export async function researchCompany(companyName: string, jobDescription: strin
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const result: FirecrawlSearchResponse = await response.json();
-    if (!response.ok || !result.success) return null;
+    if (!response.ok || !result.success) {
+      // 查不到照樣寫信，但要在終端機留紀錄，API 改版這類問題才不會又安靜壞掉沒人發現。
+      console.warn(`[researchCompany] Firecrawl 搜尋失敗：HTTP ${response.status} ${result.error ?? ""}`);
+      return null;
+    }
 
-    const pages = (result.data ?? []).filter((p) => p.url && (p.markdown?.trim() || p.description?.trim()));
+    const pages = (result.data?.web ?? []).filter((p) => p.url && (p.markdown?.trim() || p.description?.trim()));
     if (pages.length === 0) return null;
 
     const material = pages
@@ -101,7 +114,8 @@ export async function researchCompany(companyName: string, jobDescription: strin
       )
       .join("\n\n");
     return { material, sources: pages.map((p) => p.url!) };
-  } catch {
+  } catch (e) {
+    console.warn(`[researchCompany] Firecrawl 搜尋失敗：${e instanceof Error ? e.message : e}`);
     return null;
   }
 }

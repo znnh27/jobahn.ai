@@ -78,7 +78,7 @@ export function normalize(text: string): string {
   return text.toLowerCase().replace(/[\s\p{P}]/gu, "");
 }
 
-function unionStrings(existing: string[], incoming: string[]): string[] {
+export function unionStrings(existing: string[], incoming: string[]): string[] {
   const seen = new Set(existing.map(normalize));
   const result = [...existing];
   for (const s of incoming) {

@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { askClaude } from "@/lib/ai/askClaude";
-import { askClaudeForJson, parseAiJson } from "@/lib/ai/parseAiJson";
+import { AiJsonError, askClaudeForJson, parseAiJson } from "@/lib/ai/parseAiJson";
 import { REMEMBER_RULE, rememberNotes } from "@/lib/ai/userMemory";
 import { CHAT_REPLY_FORMAT } from "@/lib/ai/chatReply";
 import { COVERAGE_RULES, readScoreBasis, type GeneratedResume } from "./generateResume";
@@ -11,10 +11,11 @@ import { isCompanyResearchAvailable, researchCompany } from "@/lib/jobs/research
 import { companyMentionedInJd, searchableCompanyName } from "@/lib/jobs/companyInJd";
 import {
   WORD_LIMIT_MAX,
-  approxWords,
+  fitToRange,
+  lengthInstruction,
   letterLength,
-  promptLimit,
-  shortenUntilFits,
+  maxOnlyInstruction,
+  targetRange,
   withoutContactLine,
 } from "@/lib/text/letterLength";
 import { toFullWidthPunctuation } from "@/lib/text/fullWidthPunctuation";
@@ -125,8 +126,8 @@ export interface CoverLetterGenerateInfo {
   researchSources: string[] | null;
   /** JD 裡沒寫填的公司名稱時，回傳實際拿去搜尋的名稱，畫面上提醒使用者確認信裡的公司是對的。 */
   companyMismatch: string | null;
-  /** 重寫 2 次還是超過字數上限的語言：實際字數跟上限，畫面上提醒使用者自己刪減。 */
-  overLimit: Record<string, { length: number; limit: number }>;
+  /** 重寫 2 次還是不在目標範圍（N−100 到 N 字）的語言：實際字數跟範圍，畫面上提醒使用者太長或太短。 */
+  offTarget: Record<string, { length: number; min: number; max: number }>;
   /** 生成後記下來的字數上限（每個語言），畫面上顯示成「共 N／上限 字」。 */
   wordLimits: Record<string, number>;
 }
@@ -229,7 +230,7 @@ export async function generateCoverLetterForApplication(
       : `===== 公司研究 =====\n查不到這間公司夠具體的公開資料。第二段（應徵動機）以這個職位的工作內容為主，不要編造公司特色。`;
 
   const draft: Record<string, string> = {};
-  const overLimit: CoverLetterGenerateInfo["overLimit"] = {};
+  const offTarget: CoverLetterGenerateInfo["offTarget"] = {};
 
   for (const lang of languages) {
     // 求職信語言不一定等於履歷語言，找不到完全對應時就用第一個有的履歷版本當內容依據
@@ -241,14 +242,12 @@ export async function generateCoverLetterForApplication(
     // 署名＝名字＋聯絡方式（結尾段要附聯絡方式，由程式放，不讓 AI 自己寫，AI 會亂編）。
     const signature = [name, contactLine].filter(Boolean).join("\n");
 
-    // 字數上限不算聯絡方式那一行，但要扣掉署名名字（加上前面的換行），AI 寫的本文才是剩下能用的字數；再打 9 折留緩衝。
+    // 填的字數是目標：整封信要在 N−100 到 N 字之間（見 targetRange）。字數不算聯絡方式那一行，
+    // 但要扣掉署名名字（加上前面的換行），AI 寫的本文才是剩下能用的字數；實際長度由程式檢查。
     const limit = options.wordLimits[lang];
-    const bodyLimit = limit ? Math.max(50, promptLimit(limit - (name ? letterLength(name) + 1 : 0))) : null;
-    // AI 自己數字元很不準，英文另外附大約幾個 words 讓它抓篇幅；實際長度由程式檢查。
-    const sizeHint = lang === "zh" ? "" : `（大約 ${approxWords(bodyLimit ?? 0)} words）`;
-    const limitInstruction = bodyLimit
-      ? `字數上限：信的本文（不含 {{SIGNATURE}}）一定要在 ${bodyLimit} 個字元以內${sizeHint}，空格、標點、換行都算。篇幅縮短時保留四段結構，優先減少第三段的案例數量（留最有力的 1 到 2 個）。`
-      : null;
+    const range = limit ? targetRange(limit) : null;
+    const nameCost = name ? letterLength(name) + 1 : 0;
+    const limitInstruction = range ? lengthInstruction(range, nameCost, lang) : null;
 
     const userPrompt = [
       LANGUAGE_INSTRUCTION[lang] ?? `目標語言：${lang}`,
@@ -281,8 +280,10 @@ export async function generateCoverLetterForApplication(
       .filter((part): part is string => part !== null)
       .join("\n\n");
 
+    // 輸出上限跟著字數走：中文一個字大約 1 到 2 個 token，寫 1500 字以上時固定 2000 會被截斷。
+    const maxTokens = Math.max(2000, (limit ?? 0) * 2);
     const ask = (prompt: string) =>
-      askClaude({ userId, feature: "cover_letter", systemPrompt: SYSTEM_PROMPT, userPrompt: prompt, maxTokens: 2000, supabase });
+      askClaude({ userId, feature: "cover_letter", systemPrompt: SYSTEM_PROMPT, userPrompt: prompt, maxTokens, supabase });
 
     let text = (await ask(userPrompt)).text.trim();
     // 中文版偶爾還是會被英文素材帶著寫成英文，檢查一次，不對就明講再寫一次。
@@ -296,21 +297,23 @@ export async function generateCoverLetterForApplication(
     // 中文會再轉繁體、全形標點、中英文中間加空格，長度要算整理後放好署名的整封信（加的空格網站也會算），跟畫面上顯示的字數一樣。
     const polish = (t: string) => (lang === "zh" ? addCjkSpacing(toFullWidthPunctuation(toTraditional(t))) : t);
     const finish = (t: string) => placeSignature(polish(t), signature);
-    if (limit && bodyLimit) {
-      // 超過字數上限：告訴 AI 實際寫了多少，請它縮短重寫，最多 2 次。
-      const fit = await shortenUntilFits(
+    if (limit && range) {
+      // 不在目標範圍內：告訴 AI 實際寫了多少、差多少，太長請它縮、太短請它加長，最多重寫 2 次。
+      const fit = await fitToRange(
         text,
-        limit,
+        range,
         (t) => letterLength(withoutContactLine(finish(t), contactLine)),
-        async (previous, length) =>
+        async (previous, length, status) =>
           (
             await ask(
-              `${userPrompt}\n\n===== 上一版（太長）=====\n${previous}\n\n上一版整封信（含署名名字）有 ${length} 個字元，超過上限 ${limit} 個字元。請在保留四段結構、事實不變的前提下，把本文縮短到 ${bodyLimit} 個字元以內${sizeHint}，只輸出縮短後的完整求職信。`,
+              status === "over"
+                ? `${userPrompt}\n\n===== 上一版（太長）=====\n${previous}\n\n上一版整封信（含署名名字）有 ${length} 個字元，超過上限 ${range.max} 個字元 ${length - range.max} 個。請在保留四段結構、事實不變的前提下縮短，讓整封信落在 ${range.min} 到 ${range.max} 個字元之間，只輸出縮短後的完整求職信。`
+                : `${userPrompt}\n\n===== 上一版（太短）=====\n${previous}\n\n上一版整封信（含署名名字）只有 ${length} 個字元，比目標下限 ${range.min} 個字元少了 ${range.min - length} 個。請照「字數目標」的方法加長（把案例講得更具體、多回應 JD 條件，只能用資料裡有的事實，不要用重複的話湊字數），讓整封信落在 ${range.min} 到 ${range.max} 個字元之間，只輸出加長後的完整求職信。`,
             )
           ).text.trim(),
       );
       text = fit.result;
-      if (fit.over) overLimit[lang] = { length: fit.length, limit };
+      if (fit.status !== "ok") offTarget[lang] = { length: fit.length, min: range.min, max: range.max };
     }
 
     draft[lang] = finish(text);
@@ -333,7 +336,7 @@ export async function generateCoverLetterForApplication(
   }
   await saveWordLimits(supabase, userId, applicationId, wordLimits);
 
-  return { researchSources: options.research ? (research?.sources ?? []) : null, companyMismatch, overLimit, wordLimits };
+  return { researchSources: options.research ? (research?.sources ?? []) : null, companyMismatch, offTarget, wordLimits };
 }
 
 /**
@@ -550,23 +553,29 @@ export async function reviseCoverLetterWithChat(params: {
   // 字數用程式算，跟畫面上顯示的一樣（2026-11-04：以前全靠 AI 目測，叫它縮到 2000 字常常沒縮到）。
   const measure = (t: string) => letterLength(withoutContactLine(restore(polish(t)), contactLine));
   const currentLength = letterLength(withoutContactLine(letter, contactLine));
-  // 字數上限：這次講了「N 字」就用它（並記下來當這封信的上限）；沒講數字但要縮短，就照記下來的上限縮。
-  // 跟篇幅無關的修改不會為了上限去縮別的段落，超過的話在回覆裡提醒。
+  // 字數：這次講了「N 字」就當目標，跟生成一樣要在 N−100 到 N 字之間（並記下來當這封信的字數）。
+  // 沒講數字但要縮短（「再短一點」），就照記下來的字數當上限縮，不設下限。
+  // 跟篇幅無關的修改不會為了字數去動別的段落，超過的話在回覆裡提醒。
   const wordLimits = await readWordLimits(supabase, userId, applicationId);
   const explicitLimit = parseLengthLimit(instruction);
   const storedLimit = wordLimits[language] ?? null;
   const lengthRequest = LENGTH_REQUEST.test(instruction);
-  const limit = explicitLimit ?? (lengthRequest ? storedLimit : null);
-  const bodyLimit = limit ? Math.max(50, promptLimit(limit - (name ? letterLength(name) + 1 : 0))) : null;
-  const sizeHint = language === "zh" || !bodyLimit ? "" : `（大約 ${approxWords(bodyLimit)} words）`;
+  const range = explicitLimit
+    ? targetRange(explicitLimit)
+    : lengthRequest && storedLimit
+      ? { min: 0, max: storedLimit }
+      : null;
+  const nameCost = name ? letterLength(name) + 1 : 0;
   const lengthSection = [
     `===== 字數 =====`,
     `目前的信共 ${currentLength} 字（跟求職網站一樣算字元，空格、標點、換行都算；聯絡方式那一行不算，{{SIGNATURE}} 只算名字）。`,
-    limit && bodyLimit
-      ? `使用者要求整封信在 ${limit} 字以內：本文（不含 {{SIGNATURE}}）要縮到 ${bodyLimit} 個字元以內${sizeHint}。篇幅縮短時保留四段結構，優先減少第三段的案例數量。`
-      : storedLimit
-        ? `這封信的字數上限是 ${storedLimit} 字，修改時盡量不要超過。`
-        : null,
+    explicitLimit
+      ? `使用者要求整封信 ${explicitLimit} 字。${lengthInstruction(targetRange(explicitLimit), nameCost, language)}`
+      : range
+        ? `使用者要縮短，這封信的字數上限是 ${range.max} 字。${maxOnlyInstruction(range.max, nameCost, language)}`
+        : storedLimit
+          ? `這封信的字數上限是 ${storedLimit} 字，修改時盡量不要超過。`
+          : null,
   ]
     .filter(Boolean)
     .join("\n");
@@ -613,7 +622,8 @@ export async function reviseCoverLetterWithChat(params: {
     ]
       .filter(Boolean)
       .join("\n\n"),
-    maxTokens: 3000,
+    // 輸出是 JSON 包整封信，跟著字數放寬（中文一個字大約 1 到 2 個 token）。
+    maxTokens: Math.max(3000, (range?.max ?? storedLimit ?? 0) * 2 + 1000),
     supabase,
   };
 
@@ -622,8 +632,10 @@ export async function reviseCoverLetterWithChat(params: {
     let parsed: Parsed;
     try {
       ({ data: parsed } = await askClaudeForJson<Parsed>({ ...request, userPrompt }));
-    } catch {
-      throw new Error("AI 回傳的內容不是有效的 JSON，請再試一次");
+    } catch (e) {
+      // 只有格式壞掉才這樣說；其他錯誤（例如 Claude CLI 登入過期）照實顯示，不然使用者不知道要去重新登入（2026-12-13）。
+      if (e instanceof AiJsonError) throw new Error("AI 回傳的內容不是有效的 JSON，請再試一次");
+      throw e;
     }
     if (!(parsed.letter ?? "").trim()) throw new Error("AI 沒有回傳修改後的信，請再試一次");
     return parsed;
@@ -633,24 +645,32 @@ export async function reviseCoverLetterWithChat(params: {
   const remember = [...(first.remember ?? [])];
   let parsed = first;
   let lengthNote = "";
-  if (limit && bodyLimit) {
-    // 超過使用者要的字數：告訴 AI 實際字數，請它再縮，最多 2 次；還是超過就在回覆裡講。
-    const fit = await shortenUntilFits(
+  if (range) {
+    // 不在範圍內：告訴 AI 實際字數，太長請它縮、太短請它加長，最多 2 次；還是不在範圍內就在回覆裡講。
+    const rangeText = range.min > 0 ? `${range.min} 到 ${range.max} 個字元之間` : `${range.max} 個字元以內`;
+    const fit = await fitToRange(
       first,
-      limit,
+      range,
       (p) => measure((p.letter ?? "").trim()),
-      async (previous, length) => {
+      async (previous, length, status) => {
         const next = await askOnce(
-          `${request.userPrompt}\n\n===== 上一版（太長）=====\n${(previous.letter ?? "").trim()}\n\n上一版整封信有 ${length} 字，超過上限 ${limit} 字。請在事實不變的前提下，把本文縮短到 ${bodyLimit} 個字元以內${sizeHint}。`,
+          status === "over"
+            ? `${request.userPrompt}\n\n===== 上一版（太長）=====\n${(previous.letter ?? "").trim()}\n\n上一版整封信有 ${length} 個字元，超過上限 ${range.max} 個字元 ${length - range.max} 個。請在保留四段結構、事實不變的前提下縮短，讓整封信在 ${rangeText}。`
+            : `${request.userPrompt}\n\n===== 上一版（太短）=====\n${(previous.letter ?? "").trim()}\n\n上一版整封信只有 ${length} 個字元，比目標下限 ${range.min} 個字元少了 ${range.min - length} 個。請照「字數」段的方法加長（把案例講得更具體、多回應 JD 條件，只能用履歷跟經歷資料庫裡有的事實，不要用重複的話湊字數），讓整封信在 ${rangeText}。`,
         );
         remember.push(...(next.remember ?? []));
         return next;
       },
     );
     parsed = fit.result;
-    lengthNote = fit.over
-      ? `改完共 ${fit.length} 字，還是超過上限 ${limit} 字（AI 縮了 2 次），可以再叫我縮，或自己刪一些。`
-      : `改完共 ${fit.length} 字，在 ${limit} 字以內。`;
+    lengthNote =
+      fit.status === "over"
+        ? `改完共 ${fit.length} 字，還是超過上限 ${range.max} 字 ${fit.length - range.max} 字（AI 改了 2 次），可以再叫我縮，或自己刪一些。`
+        : fit.status === "under"
+          ? `改完共 ${fit.length} 字，比目標少 ${range.min - fit.length} 字（目標 ${range.min}～${range.max} 字，AI 加長了 2 次還是不夠，可能是資料裡能寫的事實不多），可以叫我補哪一段，或在經歷資料庫多加一些內容。`
+          : range.min > 0
+            ? `改完共 ${fit.length} 字，在 ${range.min}～${range.max} 字之間。`
+            : `改完共 ${fit.length} 字，在 ${range.max} 字以內。`;
   } else {
     const length = measure((parsed.letter ?? "").trim());
     if (storedLimit && length > storedLimit) {

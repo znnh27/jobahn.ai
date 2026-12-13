@@ -35,7 +35,7 @@ import { CheckIcon, RedoIcon, UndoIcon } from "@/app/icons";
 import { useAutoSave } from "@/app/useAutoSave";
 import { SaveStatus } from "@/app/SaveStatus";
 import { CoverLetterChatPanel } from "./CoverLetterChatPanel";
-import { LETTER_LENGTH_UNIT, letterLength, withoutContactLine } from "@/lib/text/letterLength";
+import { LENGTH_TOLERANCE, LETTER_LENGTH_UNIT, letterLength, withoutContactLine } from "@/lib/text/letterLength";
 import { LetterEditor } from "./LetterEditor";
 import {
   CoverLetterOptionsFields,
@@ -218,11 +218,12 @@ export function CoverLetter({
         return;
       }
       setLetterChecklist(recheck.data.cover_letter_checklist);
-      // AI 縮了 2 次還是超過字數上限：講清楚超過多少，讓使用者自己刪或叫 AI 再縮。
-      const overNote = Object.entries(result.data.overLimit)
-        .map(
-          ([lang, { length, limit }]) =>
-            `${LANG_LABEL[lang] ?? lang}版共 ${length} 字，超過上限 ${limit} 字 ${length - limit} 字，可以自己刪減或用「跟 AI 聊」再縮`,
+      // AI 改了 2 次還是不在目標範圍：講清楚太長或太短多少，讓使用者自己改或叫 AI 再改。
+      const overNote = Object.entries(result.data.offTarget)
+        .map(([lang, { length, min, max }]) =>
+          length > max
+            ? `${LANG_LABEL[lang] ?? lang}版共 ${length} 字，超過上限 ${max} 字 ${length - max} 字，可以自己刪減或用「跟 AI 聊」再縮`
+            : `${LANG_LABEL[lang] ?? lang}版共 ${length} 字，比目標 ${min}～${max} 字少 ${min - length} 字（資料裡能寫的事實可能不夠），可以用「跟 AI 聊」叫它補哪一段`,
         )
         .join("。");
       const notes = [overNote, previous ? "已重新產生，不滿意可以按「上一步」" : "", noResearch, companyNote.replace(/^。/, "")].filter(Boolean);
@@ -533,7 +534,7 @@ export function CoverLetter({
               />
               <span
                 className={`letter-length ${overLimit ? "letter-length--over" : ""}`}
-                title={currentLimit ? `字數上限 ${currentLimit} 字${overLimit ? `，超過 ${currentLength - currentLimit} 字` : ""}` : undefined}
+                title={currentLimit ? `字數 ${currentLimit} 字（目標 ${Math.max(0, currentLimit - LENGTH_TOLERANCE)}～${currentLimit} 字）${overLimit ? `，超過 ${currentLength - currentLimit} 字` : ""}` : undefined}
               >
                 {lengthLabel}
               </span>
@@ -674,7 +675,7 @@ export function CoverLetter({
               />
             ) : (
               <>
-                <p className="text-body">選擇語言（可複選），需要的話設定字數上限。</p>
+                <p className="text-body">選擇語言（可複選），需要的話設定字數。</p>
                 <CoverLetterOptionsFields value={choice} onChange={setChoice} researchAvailable={researchAvailable} />
                 <button
                   type="button"
