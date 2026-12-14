@@ -14,17 +14,35 @@ import { loadMemory, memoryBlock } from "./userMemory";
 // AI_PROVIDER=api      ：正式環境用，直接打 Messages API。優先用呼叫者自己在 /settings 綁定的
 //                        Key（如果有給 supabase client 且有綁），否則退回共用的 ANTHROPIC_API_KEY。
 
-// 2026-12-08 從 claude-sonnet-5 換成 Opus 5.5（Z 覺得 AI 太笨）。可以用 AI_MODEL 環境變數換成別的模型，
-// 例如想要快一點、便宜一點就設 AI_MODEL=claude-sonnet-5-5。
-const MODEL = process.env.AI_MODEL || "claude-opus-5-5";
+// 模型分兩種（2026-12-14 Z 定案）：
+// - 「跟 AI 聊」用 Opus 5.5：要理解使用者口語的要求、改到對的地方，笨一點使用者馬上感覺得到（2026-12-08 Z 覺得 Sonnet 太笨）。
+// - 其他功能用 Sonnet 5.5：生成、評分、校稿、同步這類有固定規則可以照做，Sonnet 夠用，用量約 Opus 的一半。
+// 以前全部用 Opus，12-14 一天就用掉約 $25（換算 API 價格），一半以上是聊天。
+// 想換模型：CHAT_MODEL 換聊天的，AI_MODEL 換其他功能的，兩個都是環境變數。
+const CHAT_MODEL = process.env.CHAT_MODEL || "claude-opus-5-5";
+const DEFAULT_MODEL = process.env.AI_MODEL || "claude-sonnet-5-5";
+/** 用 CHAT_MODEL 的功能：三個「跟 AI 聊」，加上履歷聊天改動對不上時退回整份重寫的那一次。聊完的自動檢查（*_check）不算。 */
+const CHAT_FEATURES = new Set([
+  "resume_chat",
+  "resume_chat_full",
+  "cover_letter_chat",
+  "experience_elicitation",
+]);
+
+function modelFor(feature: string): string {
+  return CHAT_FEATURES.has(feature) ? CHAT_MODEL : DEFAULT_MODEL;
+}
+
 const DEFAULT_MAX_TOKENS = 8000;
 // Opus 5.5 會先思考再回答，思考用的 token 也算在 max_tokens 裡。各功能給的 maxTokens 是「回答」的長度上限，
 // api 模式另外多留這麼多給思考，不然短的功能（maxTokens 500）可能想到一半就被截斷。
 const THINKING_HEADROOM_TOKENS = 16000;
-// Opus 5.5 標準價，用於 api 模式估算成本寫進 ai_usage_log（local-cli 模式直接讀 CLI 回報的 total_cost_usd）。
-// 用 AI_MODEL 換成別的模型時，這個估算會不準。
-const INPUT_PRICE_PER_MTOK = 4;
-const OUTPUT_PRICE_PER_MTOK = 20;
+// 每百萬 token 的標準價（輸入、輸出，美元），用於 api 模式估算成本寫進 ai_usage_log
+// （local-cli 模式直接讀 CLI 回報的 total_cost_usd）。換成這裡沒有的模型，成本記成空的，不亂估。
+const PRICE_PER_MTOK: Record<string, { input: number; output: number }> = {
+  "claude-opus-5-5": { input: 4, output: 20 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
+};
 
 export interface AskClaudeParams {
   userId: string;
@@ -95,7 +113,7 @@ export async function askClaude(input: AskClaudeParams): Promise<AskClaudeResult
   // 開發時看每一步 AI 花多少時間（生成履歷會連續呼叫好幾次，慢的時候從這裡找是哪一步）。
   if (process.env.NODE_ENV !== "production") {
     console.info(
-      `[askClaude] ${params.feature} ${((Date.now() - startedAt) / 1000).toFixed(1)}s` +
+      `[askClaude] ${params.feature} ${modelFor(params.feature)} ${((Date.now() - startedAt) / 1000).toFixed(1)}s` +
         ` in=${result.inputTokens} out=${result.outputTokens}`,
     );
   }
@@ -120,7 +138,7 @@ async function callLocalCli(params: AskClaudeParams): Promise<AskClaudeResult> {
     "--output-format",
     "json",
     "--model",
-    MODEL,
+    modelFor(params.feature),
     "--tools",
     "",
     "--no-session-persistence",
@@ -202,7 +220,7 @@ async function callApi(params: AskClaudeParams): Promise<AskClaudeResult> {
   // fallbacks: "default"：Opus 5.5 偶爾會誤判內容而拒答（refusal），這時 API 會自動換一個模型重跑同一個請求。
   const response = await client.beta.messages
     .stream({
-      model: MODEL,
+      model: modelFor(params.feature),
       max_tokens: maxTokens + THINKING_HEADROOM_TOKENS,
       system: params.systemPrompt,
       messages: [{ role: "user", content: params.userPrompt }],
@@ -226,15 +244,18 @@ async function callApi(params: AskClaudeParams): Promise<AskClaudeResult> {
     provider: "api",
     inputTokens: response.usage.input_tokens,
     outputTokens: response.usage.output_tokens,
-    estimatedCostUsd: estimateCostUsd(response.usage.input_tokens, response.usage.output_tokens),
+    estimatedCostUsd: estimateCostUsd(
+      modelFor(params.feature),
+      response.usage.input_tokens,
+      response.usage.output_tokens,
+    ),
   };
 }
 
-function estimateCostUsd(inputTokens: number, outputTokens: number): number {
-  return (
-    (inputTokens / 1_000_000) * INPUT_PRICE_PER_MTOK +
-    (outputTokens / 1_000_000) * OUTPUT_PRICE_PER_MTOK
-  );
+function estimateCostUsd(model: string, inputTokens: number, outputTokens: number): number | null {
+  const price = PRICE_PER_MTOK[model];
+  if (!price) return null;
+  return (inputTokens / 1_000_000) * price.input + (outputTokens / 1_000_000) * price.output;
 }
 
 async function logUsage(

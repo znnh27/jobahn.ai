@@ -73,7 +73,8 @@ jobahn runs on your own computer with your own accounts. Nothing is sent to the 
    | `SUPABASE_SERVICE_ROLE_KEY` | Same page, **Secret key** (`sb_secret_...`), or the legacy `service_role` key. Server-only, never expose it to the browser. |
    | `AI_PROVIDER` | `local-cli` or `api` |
    | `ANTHROPIC_API_KEY` | Only for `AI_PROVIDER=api` |
-   | `AI_MODEL` | Optional. Defaults to `claude-opus-5-5`; set e.g. `claude-sonnet-5-5` for faster replies. |
+   | `CHAT_MODEL` | Optional. Model for the "跟 AI 聊" chats. Defaults to `claude-opus-5-5`. |
+   | `AI_MODEL` | Optional. Model for every other AI feature (generation, scoring, proofreading…). Defaults to `claude-sonnet-5-5`. |
    | `FIRECRAWL_API_KEY` | Optional |
    | `DEV_ALLOWED_ORIGINS` | Optional. Your computer's LAN IP, if you want to open the dev server from your phone. |
 
