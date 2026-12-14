@@ -17,7 +17,7 @@ import type { ProfileBackground } from "@/lib/resumes/background";
 import { ProgressBar } from "@/app/ProgressBar";
 import { RedoIcon, UndoIcon } from "@/app/icons";
 import { useUndoShortcuts } from "@/app/useUndoShortcuts";
-import { SectionLabelsProvider } from "@/app/SectionLabels";
+import { SectionLabelsProvider, useSectionLabelsStore, type SectionLabelChange } from "@/app/SectionLabels";
 import type { CustomSectionLabels } from "@/lib/resumes/sectionLabels";
 import {
   applyFlagRewriteAction,
@@ -77,11 +77,20 @@ function storedFlags(entries: ExperienceEntry[]): ScanFlag[] {
 // 到「新增經歷」頁上傳完回來也還在，關掉分頁才清掉。
 const HISTORY_LIMIT = 20;
 
+// 區塊標題（全帳號共用、另外存，不在資料庫快照裡）改一次也算一步：記改之前跟之後的字，
+// 上一步／下一步把標題存回去（2026-12-14 Z 要求）。以前存在 sessionStorage 的紀錄都是快照，照樣能讀。
+type LabelStep = { kind: "label" } & SectionLabelChange;
+type HistoryStep = ExperienceSnapshot | LabelStep;
+
+function isLabelStep(step: HistoryStep): step is LabelStep {
+  return (step as LabelStep).kind === "label";
+}
+
 interface History {
   /** 上次記下的狀態；畫面拿到的資料跟它不一樣，就代表資料庫又變了一次。 */
   baseline: ExperienceSnapshot;
-  past: ExperienceSnapshot[];
-  future: ExperienceSnapshot[];
+  past: HistoryStep[];
+  future: HistoryStep[];
 }
 
 function toSnapshot(entries: ExperienceEntry[], background: ProfileBackground): ExperienceSnapshot {
@@ -191,8 +200,8 @@ export function ExperiencePageClient({
   }, [isScanning, scan?.done]);
 
   // ---- 上一步／下一步 ----
-  const [past, setPast] = useState<ExperienceSnapshot[]>([]);
-  const [future, setFuture] = useState<ExperienceSnapshot[]>([]);
+  const [past, setPast] = useState<HistoryStep[]>([]);
+  const [future, setFuture] = useState<HistoryStep[]>([]);
   const [restoring, setRestoring] = useState(false);
   // 畫布是 contentEditable，整份內容被換掉時要重新掛載，畫面才會顯示還原後的內容。
   const [canvasVersion, setCanvasVersion] = useState(0);
@@ -203,8 +212,15 @@ export function ExperiencePageClient({
   const batching = useRef(false);
   const latest = useRef<ExperienceSnapshot>(toSnapshot(entries, background));
 
+  const pastRef = useRef(past);
+  useEffect(() => {
+    pastRef.current = past;
+  }, [past]);
+
   const persist = useCallback(
-    (nextPast: ExperienceSnapshot[], nextFuture: ExperienceSnapshot[], nextBaseline: ExperienceSnapshot) => {
+    (nextPast: HistoryStep[], nextFuture: HistoryStep[], nextBaseline: ExperienceSnapshot) => {
+      // 馬上更新：連續改兩次標題、畫面還沒重畫時，第二次也要接在第一次後面。
+      pastRef.current = nextPast;
       setPast(nextPast);
       setFuture(nextFuture);
       baseline.current = nextBaseline;
@@ -215,7 +231,7 @@ export function ExperiencePageClient({
 
   /** 資料庫的內容跟上次記下的不一樣：把上次的記進上一步。 */
   const recordChange = useCallback(
-    (current: ExperienceSnapshot, prevPast: ExperienceSnapshot[]) => {
+    (current: ExperienceSnapshot, prevPast: HistoryStep[]) => {
       const before = baseline.current;
       if (!before || sameSnapshot(before, current)) return;
       persist([...prevPast.slice(-(HISTORY_LIMIT - 1)), before], [], current);
@@ -232,10 +248,21 @@ export function ExperiencePageClient({
     [mutedRules],
   );
 
-  const pastRef = useRef(past);
-  useEffect(() => {
-    pastRef.current = past;
-  }, [past]);
+  // 區塊標題：使用者改了一次就記成一步（資料庫快照不變，baseline 照舊）。
+  const sectionLabels = useSectionLabelsStore(initialSectionLabels, {
+    onSaved: (change) => {
+      if (!baseline.current) return;
+      persist([...pastRef.current.slice(-(HISTORY_LIMIT - 1)), { kind: "label", ...change }], [], baseline.current);
+    },
+  });
+
+  /** 把標題存成 value（空字串＝預設），不算新的一步；畫布重新掛載才會顯示新的標題。 */
+  function restoreLabel(step: LabelStep, value: string) {
+    void sectionLabels.save(step.language, step.key, value, false).then((err) => {
+      if (err) setScanError(`標題沒有改回去（${err}）`);
+      setCanvasVersion((v) => v + 1);
+    });
+  }
 
   useEffect(() => {
     const current = toSnapshot(entries, background);
@@ -261,7 +288,7 @@ export function ExperiencePageClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, background, userId, recordChange, persist]);
 
-  async function restore(target: ExperienceSnapshot, nextPast: ExperienceSnapshot[], nextFuture: ExperienceSnapshot[]) {
+  async function restore(target: ExperienceSnapshot, nextPast: HistoryStep[], nextFuture: HistoryStep[]) {
     if (restoring || !baseline.current) return;
     setRestoring(true);
     setScanError(null);
@@ -280,12 +307,22 @@ export function ExperiencePageClient({
   function handleUndo() {
     const target = past[past.length - 1];
     if (!target || !baseline.current) return;
+    if (isLabelStep(target)) {
+      persist(past.slice(0, -1), [...future, target], baseline.current);
+      restoreLabel(target, target.before);
+      return;
+    }
     void restore(target, past.slice(0, -1), [...future, baseline.current]);
   }
 
   function handleRedo() {
     const target = future[future.length - 1];
     if (!target || !baseline.current) return;
+    if (isLabelStep(target)) {
+      persist([...past.slice(-(HISTORY_LIMIT - 1)), target], future.slice(0, -1), baseline.current);
+      restoreLabel(target, target.after);
+      return;
+    }
     void restore(target, [...past.slice(-(HISTORY_LIMIT - 1)), baseline.current], future.slice(0, -1));
   }
 
@@ -476,7 +513,7 @@ export function ExperiencePageClient({
   const acceptableFlags = visibleFlags.filter((f) => f.rewrite);
 
   return (
-    <SectionLabelsProvider initial={initialSectionLabels}>
+    <SectionLabelsProvider store={sectionLabels}>
       <div className="canvas-layout">
         <div className="canvas-main" onClick={clearHighlightIfIdle}>
           <div className="canvas-bar">
