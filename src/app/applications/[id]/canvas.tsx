@@ -60,7 +60,7 @@ import { useFlash } from "@/app/useFlash";
 import { useAutoSave } from "@/app/useAutoSave";
 import { SaveStatus } from "@/app/SaveStatus";
 import { useUndoShortcuts } from "@/app/useUndoShortcuts";
-import { SectionLabelsProvider } from "@/app/SectionLabels";
+import { SectionLabelsProvider, useSectionLabelsStore, type SectionLabelChange } from "@/app/SectionLabels";
 import type { CustomSectionLabels } from "@/lib/resumes/sectionLabels";
 import { computeAtsScore, coveredByResume } from "@/lib/resumes/atsScore";
 import { JdChecklist } from "./JdChecklist";
@@ -110,6 +110,11 @@ type TrimPlan = { suggestions: TrimSuggestion[]; checked: boolean[] };
 
 // 上一步／下一步最多記幾步。
 const UNDO_LIMIT = 30;
+/**
+ * 上一步／下一步的一步：履歷內容記改之前的整份；區塊標題（全帳號共用、另外存）記改之前跟之後的字，
+ * 退回時把標題存回去（2026-12-14 Z 要求：以前改了標題按上一步退不回來）。
+ */
+type HistoryStep = { kind: "resume"; draft: ResumeMap } | ({ kind: "label" } & SectionLabelChange);
 // 取捨建議最多請 AI 補幾輪（一輪不夠塞回一頁才會補下一輪）。
 const TRIM_MAX_ROUNDS = 3;
 // 一個語言停止修改幾毫秒後，同步到另一個語言。
@@ -298,8 +303,8 @@ export function Canvas({
   const [pendingDownload, setPendingDownload] = useState<string | null>(null);
   // 「上一步」：每次內容有變動前，先把整份草稿存一份；「下一步」：按了上一步之後可以再走回來，
   // 內容又有新的變動就清掉。
-  const [past, setPast] = useState<ResumeMap[]>([]);
-  const [future, setFuture] = useState<ResumeMap[]>([]);
+  const [past, setPast] = useState<HistoryStep[]>([]);
+  const [future, setFuture] = useState<HistoryStep[]>([]);
   // 畫布是直接在 DOM 上編輯的（contentEditable），整份內容被換掉（上一步、套用取捨）時要重新掛載，
   // 畫面才會顯示新的內容。
   const [canvasVersion, setCanvasVersion] = useState(0);
@@ -344,6 +349,14 @@ export function Canvas({
 
   // 區塊標題改了就加一，讓上面的量版面重跑一次。
   const [labelsVersion, setLabelsVersion] = useState(0);
+  // 區塊標題：使用者改了一次就記成一步，上一步／下一步把標題存回去。
+  const sectionLabels = useSectionLabelsStore(initialSectionLabels, {
+    onChange: () => setLabelsVersion((v) => v + 1),
+    onSaved: (change) => {
+      setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), { kind: "label", ...change }]);
+      setFuture([]);
+    },
+  });
 
   // 內容、語言、抬頭一變，停 0.6 秒沒再動就重新排一次 PDF 量。
   useEffect(() => {
@@ -448,7 +461,7 @@ export function Canvas({
 
   /** 內容要變動前呼叫：現在這份記進上一步，下一步的紀錄作廢。 */
   function remember(snapshot: ResumeMap) {
-    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), snapshot]);
+    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), { kind: "resume", draft: snapshot }]);
     setFuture([]);
   }
 
@@ -638,21 +651,40 @@ export function Canvas({
     autoSave(next);
   }
 
+  /** 把標題存成 value（空字串＝預設），不算新的一步；畫布重新掛載才會顯示新的標題。 */
+  function restoreLabel(step: SectionLabelChange, value: string) {
+    setCanvasVersion((v) => v + 1);
+    void sectionLabels.save(step.language, step.key, value, false).then((err) => {
+      if (err) setMessage(`錯誤：標題沒有改回去（${err}）`);
+      setCanvasVersion((v) => v + 1);
+    });
+  }
+
+  // 畫面上的內容換回去就是回饋，不另外顯示訊息（自動儲存失敗才會出現錯誤訊息）。
   function handleUndo() {
-    const previous = past[past.length - 1];
-    if (!previous || !draft) return;
+    const step = past[past.length - 1];
+    if (!step || !draft) return;
     setPast(past.slice(0, -1));
-    setFuture((f) => [...f, draft]);
-    // 畫面上的內容換回去就是回饋，不另外顯示訊息（自動儲存失敗才會出現錯誤訊息）。
-    restore(previous);
+    if (step.kind === "label") {
+      setFuture((f) => [...f, step]);
+      restoreLabel(step, step.before);
+      return;
+    }
+    setFuture((f) => [...f, { kind: "resume", draft }]);
+    restore(step.draft);
   }
 
   function handleRedo() {
-    const next = future[future.length - 1];
-    if (!next || !draft) return;
+    const step = future[future.length - 1];
+    if (!step || !draft) return;
     setFuture(future.slice(0, -1));
-    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), draft]);
-    restore(next);
+    if (step.kind === "label") {
+      setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), step]);
+      restoreLabel(step, step.after);
+      return;
+    }
+    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), { kind: "resume", draft }]);
+    restore(step.draft);
   }
 
   // Cmd/Ctrl + Z 上一步、Shift + Cmd/Ctrl + Z 下一步（正在某一格打字時先退打的字）。
@@ -1031,7 +1063,7 @@ export function Canvas({
   const marks = showProofread ? resumeMarks(resume, issuesForCard(proofread.issues, proofread.active)) : undefined;
 
   return (
-    <SectionLabelsProvider initial={initialSectionLabels} onChange={() => setLabelsVersion((v) => v + 1)}>
+    <SectionLabelsProvider store={sectionLabels}>
     <div className="canvas-layout">
       {/* 左欄：A4 上方工具列（左邊語言切換，右邊動作按鈕）+ A4 + 備註。 */}
       <div className="canvas-main">

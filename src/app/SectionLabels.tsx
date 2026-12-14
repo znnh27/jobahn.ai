@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   getSectionLabels,
   SECTION_LABEL_MAX_LENGTH,
@@ -15,34 +15,69 @@ import { saveSectionLabelAction } from "./sectionLabelActions";
 
 type AllCustom = Record<"zh" | "en", CustomSectionLabels>;
 
-interface SectionLabelsContextValue {
-  custom: AllCustom;
-  save: (language: "zh" | "en", key: SectionLabelKey, value: string) => Promise<string | null>;
+/** 改了一次標題：before／after 是自訂的標題，空字串代表預設標題。上一步／下一步用。 */
+export interface SectionLabelChange {
+  language: "zh" | "en";
+  key: SectionLabelKey;
+  before: string;
+  after: string;
 }
 
-const SectionLabelsContext = createContext<SectionLabelsContextValue | null>(null);
+export interface SectionLabelsStore {
+  custom: AllCustom;
+  /** 存一個標題（空字串＝恢復預設）。record 是 false 時不算新的一步（上一步／下一步自己改回去的時候）。 */
+  save: (language: "zh" | "en", key: SectionLabelKey, value: string, record?: boolean) => Promise<string | null>;
+}
 
-export function SectionLabelsProvider({
-  initial,
-  onChange,
-  children,
-}: {
-  initial: AllCustom;
-  /** 標題改了（例如履歷畫布要重新量是不是一頁）。 */
-  onChange?: () => void;
-  children: ReactNode;
-}) {
+const SectionLabelsContext = createContext<SectionLabelsStore | null>(null);
+
+/**
+ * 標題的狀態放在頁面上，頁面才能用上一步把標題改回去（2026-12-14 Z 要求：以前改了標題按上一步退不回來）。
+ * onSaved：使用者改了一次標題，頁面把它記成一步。
+ */
+export function useSectionLabelsStore(
+  initial: AllCustom,
+  options?: { onChange?: () => void; onSaved?: (change: SectionLabelChange) => void },
+): SectionLabelsStore {
   const [custom, setCustom] = useState<AllCustom>(initial);
+  const customRef = useRef(custom);
+  const optionsRef = useRef(options);
+  useEffect(() => {
+    customRef.current = custom;
+    optionsRef.current = options;
+  });
 
-  async function save(language: "zh" | "en", key: SectionLabelKey, value: string) {
+  async function save(language: "zh" | "en", key: SectionLabelKey, value: string, record = true) {
+    const before = customRef.current[language]?.[key] ?? "";
     const result = await saveSectionLabelAction(language, key, value);
     if (result.error || !result.labels) return result.error ?? "儲存失敗";
-    setCustom((prev) => ({ ...prev, [language]: result.labels! }));
-    onChange?.();
+    const labels = result.labels;
+    customRef.current = { ...customRef.current, [language]: labels };
+    setCustom((prev) => ({ ...prev, [language]: labels }));
+    optionsRef.current?.onChange?.();
+    const after = labels[key] ?? "";
+    if (record && before !== after) optionsRef.current?.onSaved?.({ language, key, before, after });
     return null;
   }
 
-  return <SectionLabelsContext.Provider value={{ custom, save }}>{children}</SectionLabelsContext.Provider>;
+  return { custom, save };
+}
+
+/** 給 store 就用頁面的（可以上一步）；只給 initial 就自己管（不能上一步）。 */
+export function SectionLabelsProvider({
+  initial,
+  onChange,
+  store,
+  children,
+}: {
+  initial?: AllCustom;
+  /** 標題改了（例如履歷畫布要重新量是不是一頁）。 */
+  onChange?: () => void;
+  store?: SectionLabelsStore;
+  children: ReactNode;
+}) {
+  const own = useSectionLabelsStore(initial ?? { zh: {}, en: {} }, { onChange });
+  return <SectionLabelsContext.Provider value={store ?? own}>{children}</SectionLabelsContext.Provider>;
 }
 
 export function useSectionLabels(language: string): Record<string, string> {
