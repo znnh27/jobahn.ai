@@ -75,7 +75,7 @@ function storedFlags(entries: ExperienceEntry[]): ScanFlag[] {
 // 經歷資料庫是改完一格就直接存，所以「上一步」要把資料庫整份還原回去。每次資料庫內容一變（手動修改、
 // AI 問答新增、上傳履歷、檢查），就把變之前的整份記一份。紀錄存在這個分頁的 sessionStorage（依帳號分開），
 // 到「新增經歷」頁上傳完回來也還在，關掉分頁才清掉。
-const HISTORY_LIMIT = 20;
+const HISTORY_LIMIT = 30; // 跟履歷頁、求職信頁一樣（2026-12-14）。
 
 // 區塊標題（全帳號共用、另外存，不在資料庫快照裡）改一次也算一步：記改之前跟之後的字，
 // 上一步／下一步把標題存回去（2026-12-14 Z 要求）。以前存在 sessionStorage 的紀錄都是快照，照樣能讀。
@@ -202,7 +202,12 @@ export function ExperiencePageClient({
   // ---- 上一步／下一步 ----
   const [past, setPast] = useState<HistoryStep[]>([]);
   const [future, setFuture] = useState<HistoryStep[]>([]);
-  const [restoring, setRestoring] = useState(false);
+  // 還原排隊：上一步／下一步不鎖按鈕、可以連續點（2026-12-14 Z 要求三頁操作一樣）。紀錄每按一次就馬上走一步，
+  // 資料庫一次只還原一個；還原中又按了，就只記下最新的目標，跑完再直接還原到最新的，中間那幾步跳過。
+  const restoreRunning = useRef(false);
+  const pendingRestore = useRef<ExperienceSnapshot | null>(null);
+  // 這一串連續還原開始前的紀錄：還原失敗就整串退回這裡。
+  const chainStart = useRef<History | null>(null);
   // 畫布是 contentEditable，整份內容被換掉時要重新掛載，畫面才會顯示還原後的內容。
   const [canvasVersion, setCanvasVersion] = useState(0);
   const baseline = useRef<ExperienceSnapshot | null>(null);
@@ -288,19 +293,37 @@ export function ExperiencePageClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, background, userId, recordChange, persist]);
 
-  async function restore(target: ExperienceSnapshot, nextPast: HistoryStep[], nextFuture: HistoryStep[]) {
-    if (restoring || !baseline.current) return;
-    setRestoring(true);
+  function restore(target: ExperienceSnapshot, nextPast: HistoryStep[], nextFuture: HistoryStep[]) {
+    if (!baseline.current) return;
     setScanError(null);
-    const previous = { past, future, baseline: baseline.current };
+    if (!chainStart.current) chainStart.current = { past, future, baseline: baseline.current };
+    // 資料庫回來的內容跟最新的目標一樣，才算還原完成（中間那幾次的不算新的一步）。
     restoringTo.current = target;
     persist(nextPast, nextFuture, target);
-    const result = await restoreExperienceSnapshotAction(target);
-    setRestoring(false);
-    if (result.error) {
-      restoringTo.current = null;
-      persist(previous.past, previous.future, previous.baseline);
-      setScanError(`還原失敗：${result.error}`);
+    pendingRestore.current = target;
+    void runRestores();
+  }
+
+  async function runRestores() {
+    if (restoreRunning.current) return;
+    restoreRunning.current = true;
+    try {
+      while (pendingRestore.current) {
+        const target = pendingRestore.current;
+        pendingRestore.current = null;
+        const result = await restoreExperienceSnapshotAction(target);
+        if (result.error) {
+          pendingRestore.current = null;
+          restoringTo.current = null;
+          const start = chainStart.current;
+          if (start) persist(start.past, start.future, start.baseline);
+          setScanError(`還原失敗：${result.error}`);
+          break;
+        }
+      }
+    } finally {
+      restoreRunning.current = false;
+      chainStart.current = null;
     }
   }
 
@@ -326,7 +349,7 @@ export function ExperiencePageClient({
     void restore(target, [...past.slice(-(HISTORY_LIMIT - 1)), baseline.current], future.slice(0, -1));
   }
 
-  useUndoShortcuts({ undo: handleUndo, redo: handleRedo, enabled: !restoring && !isScanning });
+  useUndoShortcuts({ undo: handleUndo, redo: handleRedo, enabled: !isScanning });
 
   const scanProgress = scan ? ((scan.done + (scan.done < scan.batches ? creep : 0)) / scan.batches) * 100 : null;
 
@@ -533,7 +556,7 @@ export function ExperiencePageClient({
                   type="button"
                   className="icon-btn canvas-history-btn"
                   onClick={handleUndo}
-                  disabled={restoring || isScanning || past.length === 0}
+                  disabled={isScanning || past.length === 0}
                   title="上一步（⌘Z／Ctrl+Z）"
                   aria-label="上一步"
                 >
@@ -543,7 +566,7 @@ export function ExperiencePageClient({
                   type="button"
                   className="icon-btn canvas-history-btn"
                   onClick={handleRedo}
-                  disabled={restoring || isScanning || future.length === 0}
+                  disabled={isScanning || future.length === 0}
                   title="下一步（⇧⌘Z／Shift+Ctrl+Z）"
                   aria-label="下一步"
                 >
