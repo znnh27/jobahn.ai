@@ -34,6 +34,7 @@ import { useFlash } from "@/app/useFlash";
 import { CheckIcon, RedoIcon, UndoIcon } from "@/app/icons";
 import { useAutoSave } from "@/app/useAutoSave";
 import { SaveStatus } from "@/app/SaveStatus";
+import { useUndoShortcuts } from "@/app/useUndoShortcuts";
 import { CoverLetterChatPanel } from "./CoverLetterChatPanel";
 import { LENGTH_TOLERANCE, LETTER_LENGTH_UNIT, letterLength, withoutContactLine } from "@/lib/text/letterLength";
 import { LetterEditor } from "./LetterEditor";
@@ -46,6 +47,9 @@ import {
 } from "./CoverLetterOptions";
 
 type ChecklistMap = Record<string, GeneratedResume["jd_match_checklist"]>;
+/** 上一步／下一步記的一份：整份信（所有語言）跟當時右欄的比對結果。 */
+type Revision = { draft: Record<string, string>; checklist: ChecklistMap };
+const UNDO_LIMIT = 30;
 type Busy = "generate" | "recheck" | "add" | "save" | "finalize" | "reopen" | "proofread";
 
 interface CoverLetterProps {
@@ -136,18 +140,22 @@ export function CoverLetter({
   // 這次生成參考了哪些公司網頁（列出來讓使用者自己確認查的是不是對的公司）。
   const [researchSources, setResearchSources] = useState<string[]>([]);
   // 「跟 AI 聊」面板：浮在右下角，邊聊邊看信。
-  // AI 改完、或重新產生之後，記下改之前的整份信（跟當時的比對結果），可以按工具列的「上一步」退回、退回後按「下一步」再換回來；
-  // 之後自己動手改了信，就不再提供（不然會連手動改的一起蓋掉）。只記一步。
   const [chatOpen, setChatOpen] = useState(false);
   // 「校稿」的建議清單：記下是哪個語言的，切到別的語言就不顯示。校稿時取代右欄的 JD 條件對照，跟「跟 AI 聊」不同時開。
   // active 是被點選的那張卡（見 proofreadCardKeys），信紙上會標出它要改哪裡。
   const [proofread, setProofread] = useState<{ lang: string; issues: ProofreadIssue[]; active: string | null } | null>(null);
-  const [undo, setUndoState] = useState<{ draft: Record<string, string>; checklist: ChecklistMap } | null>(null);
-  const [redo, setRedo] = useState<{ draft: Record<string, string>; checklist: ChecklistMap } | null>(null);
-  // 有新的變動：記下可以退回的那一版（或清掉），「下一步」的紀錄作廢。
-  const setUndo = (snapshot: { draft: Record<string, string>; checklist: ChecklistMap } | null) => {
-    setUndoState(snapshot);
-    setRedo(null);
+  // 上一步／下一步：跟履歷頁一樣最多記 30 步（2026-12-14 Z 回報：以前只記一步，AI 改完就回不到更早的版本，
+  // 自己打字後連那一步也沒了）。每次 AI 改、重新產生、套用校稿、補充都記一步；自己打字從開始打到離開信紙算一步。
+  // 退回時信跟右欄比對結果一起換回去。紀錄只存在這次開著的頁面，重新整理就清空。
+  const [past, setPast] = useState<Revision[]>([]);
+  const [future, setFuture] = useState<Revision[]>([]);
+  // 正在打字：打第一個字時先把打字前的信記進上一步，離開信紙（或做了別的動作）才算打完。
+  const [typing, setTyping] = useState(false);
+  /** 內容要變動前呼叫：現在這份記進上一步，下一步的紀錄作廢。 */
+  const remember = (snapshot: Revision | null) => {
+    if (!snapshot) return;
+    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), snapshot]);
+    setFuture([]);
   };
   // 「重新產生」視窗：跟第一次產生一樣選語言、字數上限、要不要研究公司。
   const [confirmRegenerate, setConfirmRegenerate] = useState(false);
@@ -179,6 +187,7 @@ export function CoverLetter({
   function startAction() {
     setMessage(null);
     clearHighlight();
+    setTyping(false);
   }
 
   function handleGenerate(options: AutoGenerate) {
@@ -197,7 +206,7 @@ export function CoverLetter({
       }
       setDraft(result.data.cover_letter_draft);
       setWordLimits(result.data.wordLimits);
-      setUndo(previous);
+      remember(previous);
       // 信換了，上一封信的比對結果不適用。
       setLetterChecklist({});
       setActiveLang(options.languages[0]);
@@ -258,7 +267,7 @@ export function CoverLetter({
     startAction();
     // AI 改到的字也標綠底，一樣下一個動作就清掉。
     setAddedBase({ [lang]: draft[lang] ?? "" });
-    setUndo({ draft, checklist: letterChecklist });
+    remember({ draft, checklist: letterChecklist });
     setDraft(nextDraft);
     // 這個語言的校稿建議是照改之前的信給的，改完就不準了。
     setProofread((p) => (p && p.lang === lang ? null : p));
@@ -269,7 +278,7 @@ export function CoverLetter({
   }
 
   // 上一步／下一步：信跟右欄對照一起換回去，也自動存檔。畫面上的信換掉就是回饋，不另外顯示訊息（存失敗才會說）。
-  function swapRevision(target: { draft: Record<string, string>; checklist: ChecklistMap }) {
+  function swapRevision(target: Revision) {
     startAction();
     setDraft(target.draft);
     setLetterChecklist(target.checklist);
@@ -281,18 +290,23 @@ export function CoverLetter({
   }
 
   function undoRevision() {
-    if (!undo || !draft) return;
-    setUndoState(null);
-    setRedo({ draft, checklist: letterChecklist });
-    swapRevision(undo);
+    const previous = past[past.length - 1];
+    if (!previous || !draft) return;
+    setPast(past.slice(0, -1));
+    setFuture((f) => [...f, { draft, checklist: letterChecklist }]);
+    swapRevision(previous);
   }
 
   function redoRevision() {
-    if (!redo || !draft) return;
-    setRedo(null);
-    setUndoState({ draft, checklist: letterChecklist });
-    swapRevision(redo);
+    const next = future[future.length - 1];
+    if (!next || !draft) return;
+    setFuture(future.slice(0, -1));
+    setPast((p) => [...p.slice(-(UNDO_LIMIT - 1)), { draft, checklist: letterChecklist }]);
+    swapRevision(next);
   }
+
+  // Cmd/Ctrl + Z 上一步、Shift + Cmd/Ctrl + Z 下一步（正在信紙上打字時先退打的字，跟履歷頁一樣）。
+  useUndoShortcuts({ undo: undoRevision, redo: redoRevision, enabled: !completed && !isPending });
 
   // 從履歷頁帶 ?generate= 過來：一進來就開始生成，並把網址上的參數拿掉，重新整理才不會再生成一次。
   const autoStarted = useRef(false);
@@ -375,7 +389,7 @@ export function CoverLetter({
       return;
     }
     const nextDraft = { ...draft, [lang]: next };
-    setUndo({ draft, checklist: letterChecklist });
+    remember({ draft, checklist: letterChecklist });
     setDraft(nextDraft);
     setAddedBase({ [lang]: before });
     void run("save", async () => {
@@ -431,7 +445,7 @@ export function CoverLetter({
       // 之後信沒改就按「重新比對」會沿用，改了信重新比對，標準也一樣。
       const nextDraft = { ...draft, [lang]: result.letter };
       const nextChecklist = result.checklist ? { ...letterChecklist, [lang]: result.checklist } : letterChecklist;
-      setUndo({ draft, checklist: letterChecklist });
+      remember({ draft, checklist: letterChecklist });
       setDraft(nextDraft);
       setAddedBase({ [lang]: before });
       setLetterChecklist(nextChecklist);
@@ -544,8 +558,8 @@ export function CoverLetter({
                     type="button"
                     className="icon-btn canvas-history-btn"
                     onClick={undoRevision}
-                    disabled={isPending || !undo}
-                    title="上一步：回到 AI 改之前的信"
+                    disabled={isPending || past.length === 0}
+                    title="上一步（⌘Z／Ctrl+Z）"
                     aria-label="上一步"
                   >
                     <UndoIcon />
@@ -554,8 +568,8 @@ export function CoverLetter({
                     type="button"
                     className="icon-btn canvas-history-btn"
                     onClick={redoRevision}
-                    disabled={isPending || !redo}
-                    title="下一步"
+                    disabled={isPending || future.length === 0}
+                    title="下一步（⇧⌘Z／Shift+Ctrl+Z）"
                     aria-label="下一步"
                   >
                     <RedoIcon />
@@ -656,13 +670,18 @@ export function CoverLetter({
                 base={completed ? null : (addedBase[activeLang] ?? null)}
                 readOnly={completed}
                 marks={showProofread ? issuesForCard(proofread.issues, proofread.active) : undefined}
+                committed={typing ? undefined : letterText}
                 onChange={(text) => {
                   const next = { ...draft, [activeLang]: text };
+                  if (!typing) {
+                    remember({ draft, checklist: letterChecklist });
+                    setTyping(true);
+                  }
                   setDraft(next);
-                  setUndo(null);
                   clearHighlight();
                   autosave.schedule({ draft: next });
                 }}
+                onBlur={() => setTyping(false)}
               />
             </div>
           </>

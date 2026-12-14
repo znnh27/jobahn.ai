@@ -18,6 +18,8 @@ export function LetterEditor({
   base,
   readOnly,
   onChange,
+  onBlur,
+  committed,
   marks,
 }: {
   label: string;
@@ -26,6 +28,10 @@ export function LetterEditor({
   base: string | null;
   readOnly: boolean;
   onChange: (text: string) => void;
+  /** 離開信紙：一段打字結束（上一步用）。 */
+  onBlur?: () => void;
+  /** Cmd/Ctrl + Z 用：沒在打字時給目前的信，正在打字時不給，交給瀏覽器退打的字（見 app/useUndoShortcuts.ts）。 */
+  committed?: string;
   /** 校稿：被點選的那張建議卡，沒有就不標。 */
   marks?: ProofreadIssue[];
 }) {
@@ -54,6 +60,8 @@ export function LetterEditor({
         value={value}
         readOnly={readOnly}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={onBlur}
+        data-committed={committed}
         className="letter-page-text"
       />
     </div>
