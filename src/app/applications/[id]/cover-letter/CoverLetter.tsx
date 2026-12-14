@@ -278,13 +278,13 @@ export function CoverLetter({
   }
 
   // 上一步／下一步：信跟右欄對照一起換回去，也自動存檔。畫面上的信換掉就是回饋，不另外顯示訊息（存失敗才會說）。
+  // 在背景存、不鎖按鈕，可以連續點（2026-12-14 Z 要求）；存檔會排隊一個接一個存，最後存進去的一定是畫面上這一版。
   function swapRevision(target: Revision) {
     startAction();
     setDraft(target.draft);
     setLetterChecklist(target.checklist);
     if (!(activeLang in target.draft)) setActiveLang(Object.keys(target.draft)[0]);
-    void run("save", async () => {
-      const saved = await autoSave(target.draft, target.checklist);
+    void autoSave(target.draft, target.checklist).then((saved) => {
       if (saved) setMessage(saved.replace(/^，但/, ""));
     });
   }
