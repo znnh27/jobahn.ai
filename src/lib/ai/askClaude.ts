@@ -14,23 +14,31 @@ import { loadMemory, memoryBlock } from "./userMemory";
 // AI_PROVIDER=api      ：正式環境用，直接打 Messages API。優先用呼叫者自己在 /settings 綁定的
 //                        Key（如果有給 supabase client 且有綁），否則退回共用的 ANTHROPIC_API_KEY。
 
-// 模型分兩種（2026-12-14 Z 定案）：
-// - 「跟 AI 聊」用 Opus 5.5：要理解使用者口語的要求、改到對的地方，笨一點使用者馬上感覺得到（2026-12-08 Z 覺得 Sonnet 太笨）。
-// - 其他功能用 Sonnet 5.5：生成、評分、校稿、同步這類有固定規則可以照做，Sonnet 夠用，用量約 Opus 的一半。
-// 以前全部用 Opus，12-14 一天就用掉約 $25（換算 API 價格），一半以上是聊天。
-// 想換模型：CHAT_MODEL 換聊天的，AI_MODEL 換其他功能的，兩個都是環境變數。
-const CHAT_MODEL = process.env.CHAT_MODEL || "claude-opus-5-5";
-const DEFAULT_MODEL = process.env.AI_MODEL || "claude-sonnet-5-5";
-/** 用 CHAT_MODEL 的功能：三個「跟 AI 聊」，加上履歷聊天改動對不上時退回整份重寫的那一次。聊完的自動檢查（*_check）不算。 */
-const CHAT_FEATURES = new Set([
-  "resume_chat",
-  "resume_chat_full",
-  "cover_letter_chat",
-  "experience_elicitation",
+// 模型分兩種（2026-12-15 Z 定案）：
+// - 預設用 Opus 5.5：寫東西、做判斷的功能（生成履歷、寫求職信、補充、校稿、中英同步、跟 AI 聊、聊完的檢查）。
+//   12-14 曾經只留聊天用 Opus、其他換 Sonnet，Z 隔天就覺得變笨，而且省不多：
+//   12-08～12-14 全部用 Opus 共約 $49（換算 API 價格），聊天佔 76%，換成 Sonnet 的那些只佔 24%，等於只省約 12%。
+// - FAST_FEATURES 用 Sonnet 5.5：照固定格式抽資料、打分數，Sonnet 做得一樣好。
+// 新加的功能沒列進 FAST_FEATURES 就是 Opus，不會悄悄變笨。
+// 想換模型：AI_MODEL 換預設的，FAST_MODEL 換 FAST_FEATURES 的，兩個都是環境變數。
+const DEFAULT_MODEL = process.env.AI_MODEL || "claude-opus-5-5";
+const FAST_MODEL = process.env.FAST_MODEL || "claude-sonnet-5-5";
+const FAST_FEATURES = new Set([
+  // 從 JD 抽條件、關鍵字，分類條件
+  "jd_extract",
+  "jd_keywords",
+  "jd_classify",
+  // 從職缺網頁抓出 JD
+  "job_scrape_extract",
+  // 上傳履歷時解析並併進經歷資料庫
+  "experience_merge",
+  // 評分：履歷的 JD 符合度、求職信寫到哪些 JD 條件
+  "ats_score",
+  "jd_recheck",
 ]);
 
 function modelFor(feature: string): string {
-  return CHAT_FEATURES.has(feature) ? CHAT_MODEL : DEFAULT_MODEL;
+  return FAST_FEATURES.has(feature) ? FAST_MODEL : DEFAULT_MODEL;
 }
 
 const DEFAULT_MAX_TOKENS = 8000;
@@ -165,7 +173,7 @@ async function callLocalCli(params: AskClaudeParams): Promise<AskClaudeResult> {
     child.on("error", (e) => reject(new Error(`無法啟動 claude CLI：${e.message}`)));
     child.on("close", (code) => {
       if (code !== 0) {
-        reject(new Error(`claude CLI 結束碼 ${code}：${err || out}`));
+        reject(new Error(cliErrorMessage(code, out, err)));
       } else {
         resolve(out);
       }
@@ -178,7 +186,7 @@ async function callLocalCli(params: AskClaudeParams): Promise<AskClaudeResult> {
   const parsed = JSON.parse(stdout);
 
   if (parsed.is_error) {
-    throw new Error(`claude CLI 回傳錯誤：${parsed.result ?? "未知錯誤"}`);
+    throw new Error(cliErrorMessage(0, stdout, ""));
   }
 
   return {
@@ -194,6 +202,30 @@ async function callLocalCli(params: AskClaudeParams): Promise<AskClaudeResult> {
     estimatedCostUsd:
       typeof parsed.total_cost_usd === "number" ? parsed.total_cost_usd : null,
   };
+}
+
+/**
+ * CLI 失敗時給使用者看的訊息：CLI 會把錯誤包在一整包 JSON 裡，以前整包丟到畫面上，重要的那句看不到（2026-12-15 Z 回報）。
+ * 只取出 CLI 自己的說明；訂閱用量到上限、登入過期這兩種常見的，直接講要怎麼辦。
+ */
+function cliErrorMessage(code: number | null, out: string, err: string): string {
+  let detail = (err || out).trim();
+  let status: unknown;
+  try {
+    const parsed = JSON.parse(out);
+    if (typeof parsed.result === "string" && parsed.result) detail = parsed.result;
+    status = parsed.api_error_status;
+  } catch {
+    // 不是 JSON（例如 CLI 沒裝好），用原本的輸出
+  }
+  if (status === 429 || /usage limit|hit your .*limit/i.test(detail)) {
+    const reset = detail.match(/resets? ([^(·]+?)\s*(\(|$)/i)?.[1]?.trim();
+    return `Claude 訂閱的用量到上限了${reset ? `，${reset}（台北時間）重置後再試` : "，等額度重置後再試"}。（${detail}）`;
+  }
+  if (status === 401 || /log ?in|authenticat|credential/i.test(detail)) {
+    return `Claude CLI 沒有登入或登入過期，請在終端機執行 claude 重新登入後再試。（${detail}）`;
+  }
+  return `claude CLI 執行失敗${code ? `（結束碼 ${code}）` : ""}：${detail.slice(0, 500)}`;
 }
 
 async function callApi(params: AskClaudeParams): Promise<AskClaudeResult> {
